@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any, ClassVar, Literal, Self, TypeAlias, TypeVar, cast
+from typing import Any, ClassVar, Generic, Literal, Self, TypeAlias, TypeVar, cast
 
 import paho.mqtt.client as mqtt
 from paho.mqtt.packettypes import PacketTypes
@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict
 
 from . import connection
 from ._narrow import known_str
-from .async_storage import Storage
+from .async_storage import Storage, TransactionT
 from .contract import ContractError, Route, route, validate
 from .models import (
     BrokerConfig,
@@ -143,7 +143,7 @@ class CommandState(BaseModel):
     report: CommandUpdate | None
 
 
-EventHandler: TypeAlias = Callable[[SensorEvent, Any], Awaitable[None]]
+EventHandler: TypeAlias = Callable[[SensorEvent, TransactionT], Awaitable[None]]
 StateHandler: TypeAlias = Callable[[SensorState], Awaitable[None]]
 MovementHandler: TypeAlias = Callable[[MovementBatch], Awaitable[None]]
 MovementLossHandler: TypeAlias = Callable[[MovementLoss], Awaitable[None]]
@@ -171,11 +171,11 @@ class CommandHandle:
 
     def __init__(
         self,
-        client: ChairClient,
+        client: ChairClient[Any],  # handles never touch the transaction type
         command_id: str,
         expires_at_ms: int | None = None,
     ) -> None:
-        self._client: ChairClient = client
+        self._client: ChairClient[Any] = client
         self.command_id: str = command_id
         self._expires_at_ms: int | None = expires_at_ms
 
@@ -216,24 +216,29 @@ class CommandHandle:
         return await asyncio.wait_for(until_terminal(), timeout)
 
 
-class ChairClient:
+class ChairClient(Generic[TransactionT]):
     """Backend/controller interface that owns its MQTT 5 connection.
 
     Provide ``ClientConfig``, a ``Storage`` connector and ``BrokerConfig``,
     register async callbacks, then ``async with`` the client (or await
     ``start`` and ``stop``). The client connects, reconnects with backoff and
-    recovers unacknowledged deliveries itself.
+    recovers unacknowledged deliveries itself. The client is generic in the
+    storage's transaction type, which ``on_event`` handlers receive; it is
+    inferred from ``storage`` (``SQLiteTransaction`` for ``SQLiteStorage``).
     """
 
     def __init__(
-        self, config: ClientConfig, storage: Storage, broker: BrokerConfig
+        self,
+        config: ClientConfig,
+        storage: Storage[TransactionT],
+        broker: BrokerConfig,
     ) -> None:
         if not isinstance(config, ClientConfig):  # pyright: ignore[reportUnnecessaryIsInstance]  # runtime guard for untyped callers
             raise TypeError("config must be ClientConfig")
         if not isinstance(broker, BrokerConfig):  # pyright: ignore[reportUnnecessaryIsInstance]  # runtime guard for untyped callers
             raise TypeError("broker must be BrokerConfig")
         self.config: ClientConfig = config
-        self.storage: Storage = storage
+        self.storage: Storage[TransactionT] = storage
         self.broker: BrokerConfig = broker
         self._handlers: dict[str, list[Callable[..., Awaitable[None]]]] = {
             name: []
@@ -309,7 +314,9 @@ class ChairClient:
         self._handlers[name].append(callback)
         return callback
 
-    def on_event(self, callback: EventHandler) -> EventHandler:
+    def on_event(
+        self, callback: EventHandler[TransactionT]
+    ) -> EventHandler[TransactionT]:
         """Register async ``callback(event: SensorEvent, transaction)`` for reliable facts."""
         return self._register("event", callback)
 
@@ -556,7 +563,7 @@ class ChairClient:
             }
         )
 
-    async def _fact(self, target: Route, value: JsonObject, tx: object) -> None:
+    async def _fact(self, target: Route, value: JsonObject, tx: TransactionT) -> None:
         if target.kind == "event":
             await self._emit("event", SensorEvent.model_validate(value), tx)
 

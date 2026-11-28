@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 _EXPORTS: dict[str, str] = {
     "SQLiteStorage": ".async_storage",
+    "SQLiteTransaction": ".async_storage",
     "Storage": ".async_storage",
     "BackendLedger": ".backend",
     "BridgeStatus": ".client",
@@ -87,6 +88,7 @@ __all__ = [
     "PublishResult",
     "RadioReady",
     "SQLiteStorage",
+    "SQLiteTransaction",
     "SeatEvent",
     "SensorEvent",
     "SerialTransport",
@@ -111,7 +113,7 @@ def __dir__() -> list[str]:
 
 
 if TYPE_CHECKING:
-    from .async_storage import SQLiteStorage, Storage
+    from .async_storage import SQLiteStorage, SQLiteTransaction, Storage
     from .backend import BackendLedger
     from .bridge import ChairBridge
     from .client import (

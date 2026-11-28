@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, ParamSpec, Protocol, TypeAlias, TypeVar, cast
 
+from typing_extensions import TypeVar as DefaultTypeVar
+
 from .backend import BackendLedger
 from .contract import Route
 from .controller import ControllerLedger
@@ -23,71 +25,7 @@ _T = TypeVar("_T")
 
 ReceiptRow: TypeAlias = tuple[str, str, bytes]
 DueCommandRow: TypeAlias = tuple[str, str, bytes, int]
-FactCallback: TypeAlias = Callable[[Route, JsonObject, Any], Awaitable[object]]
 SQLParameters: TypeAlias = Sequence[Any] | Mapping[str, Any]
-
-
-class Storage(Protocol):
-    """Implementations must atomically commit application writes and receipts.
-
-    The callback passed to ingest runs once per new fact within that transaction.
-    A failure must roll back the fact, application writes and receipt together.
-    Receipt confirmation must occur only after successful broker PUBACK.
-    """
-
-    async def initialize(self, node_id: str, bridge_id: str, consumer_id: str) -> None:
-        """Bind persistent storage to the configured chair identities."""
-        ...
-
-    async def ingest(
-        self,
-        topic: str,
-        payload: bytes,
-        *,
-        qos: int,
-        retain: bool,
-        on_fact: FactCallback,
-    ) -> bool:
-        """Deduplicate and commit a publication and receipt with its callback."""
-        ...
-
-    async def reject(self, topic: str, payload: bytes, reason: str) -> None:
-        """Persist a bounded diagnosis of an invalid delivery."""
-        ...
-
-    async def pending_receipts(self) -> list[ReceiptRow]:
-        """Return pending (publication_id, topic, payload) tuples."""
-        ...
-
-    async def confirm_receipt(self, publication_id: str) -> None:
-        """Remove a receipt only after the broker acknowledges its publication."""
-        ...
-
-    async def enqueue_command(self, request: ConfigRequest, now_ms: int) -> bool:
-        """Persist an immutable ConfigRequest and return whether it is new."""
-        ...
-
-    async def due_commands(self, now_ms: int) -> list[DueCommandRow]:
-        """Return retry-ready (id, topic, payload, expiry_ms) tuples and expire old work."""
-        ...
-
-    async def command_submitted(self, command_id: str, now_ms: int) -> bool:
-        """Schedule the next admission retry; return whether the row was updated."""
-        ...
-
-    async def observe_report(
-        self, topic: str, payload: bytes, *, qos: int, retain: bool
-    ) -> bool:
-        """Validate and deduplicate a command report; return whether state advanced."""
-        ...
-
-    async def get_command(self, command_id: str) -> JsonObject | None:
-        """Return stored admission, outcome, report sequence and report, or None."""
-        ...
-
-    async def close(self) -> None:
-        """Release storage resources after in-progress operations finish."""
-        ...
 
 
 class SQLiteTransaction:
@@ -132,6 +70,79 @@ class SQLiteTransaction:
         result: concurrent.futures.Future[list[Any] | int] = concurrent.futures.Future()
         self._operations.put((statement, parameters, result))
         return await asyncio.wrap_future(result)
+
+
+# The transaction object a connector passes to the fact callback. The default
+# keeps bare ``Storage`` and ``FactCallback`` meaning the SQLite connector.
+TransactionT = DefaultTypeVar("TransactionT", default=SQLiteTransaction)
+TransactionT_co = DefaultTypeVar(
+    "TransactionT_co", covariant=True, default=SQLiteTransaction
+)
+FactCallback: TypeAlias = Callable[[Route, JsonObject, TransactionT], Awaitable[object]]
+
+
+class Storage(Protocol[TransactionT_co]):
+    """Implementations must atomically commit application writes and receipts.
+
+    The callback passed to ingest runs once per new fact within that transaction
+    and receives the connector's transaction object, typed ``TransactionT_co``.
+    A failure must roll back the fact, application writes and receipt together.
+    Receipt confirmation must occur only after successful broker PUBACK.
+    """
+
+    async def initialize(self, node_id: str, bridge_id: str, consumer_id: str) -> None:
+        """Bind persistent storage to the configured chair identities."""
+        ...
+
+    async def ingest(
+        self,
+        topic: str,
+        payload: bytes,
+        *,
+        qos: int,
+        retain: bool,
+        on_fact: FactCallback[TransactionT_co],
+    ) -> bool:
+        """Deduplicate and commit a publication and receipt with its callback."""
+        ...
+
+    async def reject(self, topic: str, payload: bytes, reason: str) -> None:
+        """Persist a bounded diagnosis of an invalid delivery."""
+        ...
+
+    async def pending_receipts(self) -> list[ReceiptRow]:
+        """Return pending (publication_id, topic, payload) tuples."""
+        ...
+
+    async def confirm_receipt(self, publication_id: str) -> None:
+        """Remove a receipt only after the broker acknowledges its publication."""
+        ...
+
+    async def enqueue_command(self, request: ConfigRequest, now_ms: int) -> bool:
+        """Persist an immutable ConfigRequest and return whether it is new."""
+        ...
+
+    async def due_commands(self, now_ms: int) -> list[DueCommandRow]:
+        """Return retry-ready (id, topic, payload, expiry_ms) tuples and expire old work."""
+        ...
+
+    async def command_submitted(self, command_id: str, now_ms: int) -> bool:
+        """Schedule the next admission retry; return whether the row was updated."""
+        ...
+
+    async def observe_report(
+        self, topic: str, payload: bytes, *, qos: int, retain: bool
+    ) -> bool:
+        """Validate and deduplicate a command report; return whether state advanced."""
+        ...
+
+    async def get_command(self, command_id: str) -> JsonObject | None:
+        """Return stored admission, outcome, report sequence and report, or None."""
+        ...
+
+    async def close(self) -> None:
+        """Release storage resources after in-progress operations finish."""
+        ...
 
 
 class SQLiteStorage:
@@ -200,7 +211,7 @@ class SQLiteStorage:
         *,
         qos: int,
         retain: bool,
-        on_fact: FactCallback,
+        on_fact: FactCallback[SQLiteTransaction],
     ) -> bool:
         """Commit one validated delivery, application callback and receipt atomically."""
         backend = self._backend

@@ -1,7 +1,8 @@
-# pyright: strict
+# pyright: strict, reportUnnecessaryTypeIgnoreComment=true
 """Static typing check for downstream consumers of chair_mqtt's public client API."""
 
 from pathlib import Path
+from typing import assert_type
 
 from chair_mqtt import (
     BridgeStatus,
@@ -24,9 +25,10 @@ from chair_mqtt import (
     SensorEvent,
     SensorState,
     SQLiteStorage,
+    SQLiteTransaction,
     StateHandler,
+    Storage,
 )
-from chair_mqtt.async_storage import SQLiteTransaction
 
 
 async def exercise_client(db_path: Path) -> None:
@@ -37,6 +39,8 @@ async def exercise_client(db_path: Path) -> None:
             host="127.0.0.1", port=1883, client_id="focusguard", plaintext=True
         ),
     )
+
+    assert_type(chair, ChairClient[SQLiteTransaction])
 
     @chair.on_event
     async def handle_event_sqlite(event: SensorEvent, tx: SQLiteTransaction) -> None:
@@ -51,6 +55,12 @@ async def exercise_client(db_path: Path) -> None:
     event_cb: EventHandler = handle_event_generic
     chair.on_event(event_cb)
     _ = handle_event_sqlite
+
+    async def handle_event_wrong(event: SensorEvent, tx: int) -> None:
+        _ = (event, tx)
+
+    # The transaction is typed: a handler expecting another type is rejected.
+    chair.on_event(handle_event_wrong)  # pyright: ignore[reportArgumentType]
 
     @chair.on_state
     async def handle_state(state: SensorState) -> None:
@@ -111,3 +121,24 @@ async def exercise_client(db_path: Path) -> None:
         state: CommandState = await handle.wait(timeout=10.0)
         fetched: CommandState | None = await chair.get_command(handle.command_id)
         _ = (state.status, fetched, chair.connected, chair.ready)
+
+
+class CustomTransaction:
+    async def insert(self, value: int) -> None: ...
+
+
+def exercise_custom_storage(
+    storage: Storage[CustomTransaction], broker: BrokerConfig
+) -> None:
+    chair = ChairClient(
+        ClientConfig(node_id="chair-01", bridge_id="pi-01", consumer_id="backend-01"),
+        storage,
+        broker,
+    )
+    assert_type(chair, ChairClient[CustomTransaction])
+
+    @chair.on_event
+    async def handle_event(event: SensorEvent, tx: CustomTransaction) -> None:
+        await tx.insert(event.message.seq)
+
+    _ = handle_event
