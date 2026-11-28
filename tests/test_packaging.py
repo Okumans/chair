@@ -58,12 +58,24 @@ class PackagingTests(unittest.TestCase):
                 self.assertEqual(actual[name], schema)
 
     def test_typed_usage_checks(self):
+        # pyproject excludes tests/, and pyright applies that exclude even to
+        # paths named on the command line, so the usage file has its own config.
         result = subprocess.run(
-            ["uv", "run", "--locked", "pyright", "tests/typing_usage.py"],
+            [
+                "uv",
+                "run",
+                "--locked",
+                "pyright",
+                "--outputjson",
+                "--project",
+                "tests/typing_pyrightconfig.json",
+            ],
             cwd=ROOT,
             capture_output=True,
             text=True,
         )
+        report = json.loads(result.stdout)
+        self.assertEqual(report["summary"]["filesAnalyzed"], 1, result.stdout)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
