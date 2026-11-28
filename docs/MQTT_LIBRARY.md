@@ -88,6 +88,14 @@ the async callback type aliases `EventHandler`, `StateHandler`, `MovementHandler
 `MovementLossHandler`, `CommandUpdateHandler`, `BridgeStatusHandler`, and
 `CommandErrorHandler` alongside `ChairClient`.
 
+`ChairClient` is generic in its storage's transaction type, and type checkers
+infer it from the storage argument. With `SQLiteStorage`, the second argument of
+an `on_event` handler is a `SQLiteTransaction` (exported from `chair_mqtt`), so
+`ChairClient(config, SQLiteStorage(path), broker)` is a
+`ChairClient[SQLiteTransaction]`. A custom connector implements
+`Storage[MyTransaction]`, and its handlers then receive `MyTransaction`. A bare
+`EventHandler` or `Storage` annotation means the SQLite transaction.
+
 `BrokerConfig` describes the broker: `host`, `port` (default 8883), a stable
 `client_id`, and optional `ca_file`, `username` and `password`. TLS checks the
 broker certificate against `ca_file`, or the system trust store when it is
@@ -220,7 +228,8 @@ applications should let `ChairClient` call them:
 `now_ms` and command expiry values are UTC Unix milliseconds. The connector
 must not issue a receipt before its fact and application writes commit. The
 library accepts any object implementing this contract; a custom connector
-defines its own transaction object's methods. Its implementation must support
+defines its own transaction object's methods and declares its type by
+implementing `Storage[ItsTransaction]`. Its implementation must support
 concurrent callers and the same deduplication and transactional guarantees.
 
 The package also exports `BackendLedger`, `ControllerLedger`, `BridgeConfig`,
